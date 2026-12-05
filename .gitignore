@@ -6,3 +6,6 @@ __pycache__/
 
 # Documentation (synced to DocDR, not tracked in git)
 docs/
+
+# graphify knowledge graph output
+graphify-out/
