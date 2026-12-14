@@ -106,6 +106,7 @@ def parse_host_key(value):
 FORTIGATE_PINNED_KEY = parse_host_key(FORTIGATE_HOSTKEY)
 
 DISABLE_DELAY_SECONDS = 120  # 2 minutes
+SSH_COMMAND_TIMEOUT = 30  # Bounds a hung session, which would otherwise hold command_lock forever
 HANDLED_EVENTS = ('playback_start', 'playback_resume', 'playback_pause', 'playback_stop')
 
 # Global variables
@@ -126,8 +127,8 @@ def configure_host_keys(ssh):
     ssh.set_missing_host_key_policy(paramiko.RejectPolicy())
 
 def ssh_execute_command(command):
+    ssh = paramiko.SSHClient()
     try:
-        ssh = paramiko.SSHClient()
         configure_host_keys(ssh)
         logger.info(f"Connecting to Fortigate at {FORTIGATE_HOST}:{FORTIGATE_PORT}")
         ssh.connect(
@@ -141,10 +142,9 @@ def ssh_execute_command(command):
             timeout=10
         )
         logger.info(f"Executing command: {command.strip()}")
-        stdin, stdout, stderr = ssh.exec_command(command)
+        stdin, stdout, stderr = ssh.exec_command(command, timeout=SSH_COMMAND_TIMEOUT)
         output = stdout.read().decode()
         error = stderr.read().decode()
-        ssh.close()
         # Device output can contain configuration details, so keep it out of the default log level
         if output:
             logger.debug(f"Command output: {output}")
@@ -155,6 +155,8 @@ def ssh_execute_command(command):
     except Exception as e:
         logger.error(f"SSH execution failed: {str(e)}")
         return {'success': False, 'error': str(e)}
+    finally:
+        ssh.close()
 
 def check_inactivity():
     while True:
@@ -180,12 +182,12 @@ edit 22
 set status disable
 next
 end"""
+        last_event_time = datetime.now()  # Before the SSH call, so a newer event time is not overwritten
         response = ssh_execute_command(command)
         if response.get('success'):
             logger.info("Inactivity timeout: shaping policy disabled")
         else:
             logger.error(f"Inactivity timeout failed: {response['error']}")
-        last_event_time = datetime.now()
 
 def cancel_delayed_disable():
     """Cancel the pending delayed disable, if any"""

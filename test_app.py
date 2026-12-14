@@ -1,6 +1,7 @@
 import importlib
 import io
 import os
+import socket
 import threading
 import unittest
 from unittest.mock import patch
@@ -136,6 +137,23 @@ class WebhookTests(unittest.TestCase):
             resume.join(5)
             self.assertTrue(both_done.wait(5))
         self.assertEqual(completed, ["disable", "enable"])
+
+    def test_hung_ssh_command_times_out_and_releases_the_command_lock(self):
+        for hang in ["exec_command", "read"]:
+            with self.subTest(hang=hang), patch.object(webhook.paramiko, "SSHClient", autospec=True) as client:
+                ssh = client.return_value
+                ssh.get_host_keys.return_value = paramiko.HostKeys()
+                if hang == "exec_command":
+                    ssh.exec_command.side_effect = socket.timeout("timed out")
+                else:
+                    stdout = unittest.mock.Mock()
+                    stdout.read.side_effect = socket.timeout("timed out")
+                    ssh.exec_command.return_value = (None, stdout, io.BytesIO())
+                response = self.client.post("/webhook/test", json={"event": "playback_start"}, headers=AUTH)
+                self.assertEqual(response.status_code, 500)
+                self.assertEqual(ssh.exec_command.call_args.kwargs["timeout"], webhook.SSH_COMMAND_TIMEOUT)
+                ssh.close.assert_called_once()
+                self.assertFalse(webhook.command_lock.locked())
 
     def test_inactivity_disable_is_skipped_after_a_concurrent_event(self):
         webhook.last_event_time = webhook.datetime(2000, 1, 1)
