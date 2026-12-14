@@ -112,6 +112,9 @@ HANDLED_EVENTS = ('playback_start', 'playback_resume', 'playback_pause', 'playba
 last_event_time = datetime.now()
 disable_timer = None  # Pending delayed disable, replaced or cancelled on every event
 disable_timer_lock = threading.Lock()
+# Held from the decision to the end of the SSH call, so a disable that already started
+# cannot land on the firewall after a later enable. Always taken before disable_timer_lock.
+command_lock = threading.Lock()
 
 def configure_host_keys(ssh):
     """Pin the Fortigate host key and reject any unknown key"""
@@ -154,15 +157,19 @@ def ssh_execute_command(command):
         return {'success': False, 'error': str(e)}
 
 def check_inactivity():
-    global last_event_time
     while True:
         time.sleep(300)  # Check every 5 minutes
-        current_time = datetime.now()
-        elapsed_time = (current_time - last_event_time).total_seconds()
-        logger.info(f"Inactivity check: {elapsed_time} seconds elapsed since last event")
-        if elapsed_time >= 7200:  # 2 hours
-            logger.info("No events for 2 hours, triggering playback_stop")
-            command = """config firewall shaping-policy
+        with command_lock:
+            inactivity_disable()
+
+def inactivity_disable():
+    """Disable shaping after 2 hours without events; the caller holds command_lock"""
+    global last_event_time
+    elapsed_time = (datetime.now() - last_event_time).total_seconds()
+    logger.info(f"Inactivity check: {elapsed_time} seconds elapsed since last event")
+    if elapsed_time >= 7200:  # 2 hours
+        logger.info("No events for 2 hours, triggering playback_stop")
+        command = """config firewall shaping-policy
 edit 17
 set status disable
 next
@@ -173,12 +180,12 @@ edit 22
 set status disable
 next
 end"""
-            response = ssh_execute_command(command)
-            if response.get('success'):
-                logger.info("Inactivity timeout: shaping policy disabled")
-            else:
-                logger.error(f"Inactivity timeout failed: {response['error']}")
-            last_event_time = datetime.now()
+        response = ssh_execute_command(command)
+        if response.get('success'):
+            logger.info("Inactivity timeout: shaping policy disabled")
+        else:
+            logger.error(f"Inactivity timeout failed: {response['error']}")
+        last_event_time = datetime.now()
 
 def cancel_delayed_disable():
     """Cancel the pending delayed disable, if any"""
@@ -202,6 +209,10 @@ def schedule_delayed_disable(event, wan_streams):
 
 def delayed_disable(event, wan_streams):
     """Disable shaping once the delay expired without a resume"""
+    with command_lock:
+        run_delayed_disable(event)
+
+def run_delayed_disable(event):
     global disable_timer
     with disable_timer_lock:
         if disable_timer is not threading.current_thread():
@@ -256,7 +267,6 @@ def webhook():
 
     if event in ['playback_start', 'playback_resume']:
         logger.info(f"Processing enable event: {event}")
-        cancel_delayed_disable()
         command = """config firewall shaping-policy
 edit 17
 set status enable
@@ -268,7 +278,9 @@ edit 22
 set status enable
 next
 end"""
-        response = ssh_execute_command(command)
+        with command_lock:
+            cancel_delayed_disable()
+            response = ssh_execute_command(command)
         if response.get('success'):
             return jsonify({'message': f'Event {event} executed successfully'}), 200
         else:

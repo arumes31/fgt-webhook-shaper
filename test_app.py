@@ -1,6 +1,7 @@
 import importlib
 import io
 import os
+import threading
 import unittest
 from unittest.mock import patch
 
@@ -103,6 +104,56 @@ class WebhookTests(unittest.TestCase):
     def test_superseded_timer_does_not_disable(self):
         with patch.object(webhook, "ssh_execute_command") as ssh_execute:
             webhook.delayed_disable("playback_stop", 0)
+            ssh_execute.assert_not_called()
+
+    def test_enable_waits_for_running_delayed_disable(self):
+        disable_started, release, both_done = threading.Event(), threading.Event(), threading.Event()
+        completed = []
+
+        def fake_ssh(command):
+            kind = "disable" if "status disable" in command else "enable"
+            if kind == "disable":
+                disable_started.set()
+                release.wait(5)
+            completed.append(kind)
+            if len(completed) == 2:
+                both_done.set()
+            return {"success": True}
+
+        with patch.object(webhook, "ssh_execute_command", side_effect=fake_ssh), \
+                patch.object(webhook, "DISABLE_DELAY_SECONDS", 0):
+            self.client.post("/webhook/test", json={"event": "playback_pause"}, headers=AUTH)
+            self.assertTrue(disable_started.wait(5))
+            # The disable is on its way to the firewall when playback resumes
+            resume = threading.Thread(
+                target=webhook.app.test_client().post,
+                args=("/webhook/test",),
+                kwargs={"json": {"event": "playback_resume"}, "headers": AUTH},
+            )
+            resume.start()
+            resume.join(0.5)
+            release.set()
+            resume.join(5)
+            self.assertTrue(both_done.wait(5))
+        self.assertEqual(completed, ["disable", "enable"])
+
+    def test_inactivity_disable_is_skipped_after_a_concurrent_event(self):
+        webhook.last_event_time = webhook.datetime(2000, 1, 1)
+
+        def run():
+            try:
+                webhook.check_inactivity()
+            except StopIteration:
+                pass
+
+        with patch.object(webhook, "ssh_execute_command", return_value={"success": True}) as ssh_execute, \
+                patch.object(webhook.time, "sleep", side_effect=[None, StopIteration]):
+            with webhook.command_lock:  # An enable event is being applied right now
+                checker = threading.Thread(target=run)
+                checker.start()
+                checker.join(0.5)
+                webhook.last_event_time = webhook.datetime.now()
+            checker.join(5)
             ssh_execute.assert_not_called()
 
 
