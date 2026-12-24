@@ -9,6 +9,12 @@ import threading
 import time
 
 app = Flask(__name__)
+app.config['MAX_CONTENT_LENGTH'] = 16 * 1024  # Playback events are small JSON objects.
+
+
+@app.errorhandler(413)
+def reject_large_webhook(_error):
+    return jsonify({'error': 'Webhook payload is too large'}), 413
 
 
 @app.after_request
@@ -70,7 +76,7 @@ WEBHOOK_UUID = os.environ.get('WEBHOOK_UUID')
 WEBHOOK_PATH = f"/webhook/{WEBHOOK_UUID}" if WEBHOOK_UUID else "/webhook/default"
 
 if len(WEBHOOK_TOKEN) < 32:
-    logger.warning("WEBHOOK_TOKEN is shorter than 32 characters, use a long random token")
+    raise ValueError("WEBHOOK_TOKEN must contain at least 32 characters; use a random token")
 if not WEBHOOK_UUID:
     logger.warning("WEBHOOK_UUID not provided, using default path")
 

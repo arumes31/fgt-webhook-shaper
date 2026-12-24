@@ -8,8 +8,10 @@ from unittest.mock import patch
 
 import paramiko
 
+TEST_WEBHOOK_TOKEN = "test-only-webhook-token-value-not-a-secret"
+
 ENV = {
-    "WEBHOOK_TOKEN": "test-token",
+    "WEBHOOK_TOKEN": TEST_WEBHOOK_TOKEN,
     "WEBHOOK_UUID": "test",
     "FORTIGATE_HOST": "fortigate.test",
     "FORTIGATE_USER": "shaper",
@@ -21,7 +23,7 @@ with patch.dict(os.environ, ENV, clear=True):
     with patch("threading.Thread.start"):
         webhook = importlib.import_module("app")
 
-AUTH = {"X-Webhook-Token": "test-token"}
+AUTH = {"X-Webhook-Token": TEST_WEBHOOK_TOKEN}
 
 
 class WebhookTests(unittest.TestCase):
@@ -38,6 +40,17 @@ class WebhookTests(unittest.TestCase):
                 self.assertEqual(response.status_code, status)
                 self.assertTrue(response.cache_control.private)
                 self.assertTrue(response.cache_control.no_store)
+
+    def test_oversized_webhook_is_rejected_before_ssh(self):
+        with patch.object(webhook, 'ssh_execute_command') as ssh:
+            response = self.client.post(
+                '/webhook/test',
+                json={'event': 'playback_start', 'padding': 'x' * (16 * 1024)},
+                headers=AUTH,
+            )
+            self.assertEqual(response.status_code, 413)
+            self.assertTrue(response.cache_control.no_store)
+            ssh.assert_not_called()
 
     def test_playback_start_executes_ssh_command_with_pinned_host_key(self):
         with patch.object(webhook.paramiko, "SSHClient", autospec=True) as client:
@@ -176,6 +189,17 @@ class WebhookTests(unittest.TestCase):
 
 
 class ConfigTests(unittest.TestCase):
+    def test_short_webhook_token_fails_startup_without_logging_the_value(self):
+        token = 'test-short-credential'
+        try:
+            with patch.dict(os.environ, {**ENV, 'WEBHOOK_TOKEN': token}, clear=True):
+                with self.assertRaisesRegex(ValueError, 'at least 32 characters') as raised:
+                    importlib.reload(webhook)
+                self.assertNotIn(token, str(raised.exception))
+        finally:
+            with patch.dict(os.environ, ENV, clear=True), patch('threading.Thread.start'):
+                importlib.reload(webhook)
+
     def test_missing_fortigate_settings_fail_closed(self):
         for name in ["FORTIGATE_HOST", "FORTIGATE_USER", "FORTIGATE_PASS", "FORTIGATE_HOSTKEY"]:
             env = {k: v for k, v in ENV.items() if k != name}
