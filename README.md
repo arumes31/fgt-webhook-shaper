@@ -54,7 +54,7 @@ All settings support Docker secrets using the `_FILE` suffix (e.g. `FORTIGATE_PA
 
 | Variable | Required | Default | Description |
 | --- | --- | --- | --- |
-| `WEBHOOK_TOKEN` | **Yes** | — | Secret token used to authenticate webhook requests via the `X-Webhook-Token` header. Should be a random string >= 32 characters. Supports `WEBHOOK_TOKEN_FILE`. |
+| `WEBHOOK_TOKEN` | **Yes** | — | Secret token used to authenticate webhook requests via the `X-Webhook-Token` header. Must have at least 32 characters and be randomly generated. Supports `WEBHOOK_TOKEN_FILE`. |
 | `WEBHOOK_UUID` | No | *(empty)* | Optional UUID suffix for the endpoint (`/webhook/<UUID>`). If omitted, defaults to `/webhook/default`. |
 | `FORTIGATE_HOST` | **Yes** | — | FortiGate hostname or IP address. Supports `FORTIGATE_HOST_FILE`. |
 | `FORTIGATE_PORT` | No | `22` | FortiGate SSH port. |
@@ -100,13 +100,14 @@ X-Webhook-Token: <your-webhook-token>
 
 - `event` (string, required): One of `playback_start`, `playback_resume`, `playback_pause`, `playback_stop`.
 - `wan_streams` (integer, optional): Count of active WAN streams.
+- The complete JSON request body must be at most 16 KiB.
 
 ### Transport Security
 
 The webhook is authenticated only by the static `X-Webhook-Token` header, and the container itself serves plain HTTP. Anyone who can observe a request can replay it, so:
 
 - Do not expose port `25001` to untrusted networks. Keep the shaper on the same trusted host or network segment as Tautulli, or put it behind a TLS-terminating reverse proxy (Traefik, Caddy, nginx) and use an `https://` webhook URL.
-- Use a long random `WEBHOOK_TOKEN` and a random `WEBHOOK_UUID`, and rotate the token if it may have been exposed.
+- Use a long random `WEBHOOK_TOKEN` and a random `WEBHOOK_UUID`, and rotate the token if it may have been exposed. Before upgrading a short-token deployment, provision a new random token of at least 32 characters at both the sender and receiver.
 
 ## Tautulli Setup
 
